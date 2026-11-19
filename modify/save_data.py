@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+import os
 
 from pymongo import MongoClient
 from telethon import TelegramClient
@@ -10,7 +10,9 @@ from log import add_log
 
 # --- Configure logger ---
 logging.basicConfig(
-    filename="../scraper.log",  # log file name
+    filename=os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "scraper.log"
+    ),
     level=logging.INFO,  # log level
     format="%(asctime)s - %(levelname)s - %(message)s",
     encoding="utf-8",  # ensure Persian text logs correctly
@@ -39,41 +41,54 @@ async def main():
     async for message in client.iter_messages(channel, limit=None):
         msg = message.text
         if not msg:
-            t = f"Ignored - {message.id}"
-            logger.info(t)
-            add_log(t)
+            logger.info(f"Ignored - {message.id}")
             continue
-        if msg.startswith("دلار (USD)") or msg.startswith("USDT (تتر)"):
-            data_dict = get_data(msg)
-            dt = datetime.fromisoformat(str(message.date))
-            start = dt.replace(second=0, microsecond=0)
-            end = start.replace(second=59, microsecond=999999)
+        if not (msg.startswith("دلار (USD)") or msg.startswith("USDT (تتر)")):
+            logger.info(f"Ignored - {message.id}")
+            continue
 
-            # Query range: match any timestamp in that minute
-            query = {"timestamp": {"$gte": start, "$lte": end}}
+        msg_id = str(message.id)
 
-            # Try to update existing document
-            update_result = collection.update_one(
-                query, {"$set": {"message_id": f"{message.id}"}}
-            )
+        # Re-running the importer must not create duplicates.
+        if collection.find_one({"message_id": msg_id}, {"_id": 1}):
+            logger.info(f"{msg_id} - already saved")
+            continue
 
-            # If no document matched, insert a new one
-            if update_result.matched_count == 0:
-                data_dict["message_id"] = f"{message.id}"
-                data_dict["timestamp"] = dt
-                result = collection.insert_one(data_dict)
-                logger.info(f"{message.id} - status={result.acknowledged}")
-                print(f"{message.id} - status={result.acknowledged}")
-            else:
-                logger.info(f"{message.id} - result={update_result.modified_count}")
-                print(f"{message.id} - result={update_result.modified_count}")
+        data_dict = get_data(msg)
+        dt = message.date
+        start = dt.replace(second=0, microsecond=0)
+        end = start.replace(second=59, microsecond=999999)
+
+        # Backfill the message id on a document created from the JSON channel
+        # in the same minute, but never overwrite the id of another text post.
+        update_result = collection.update_one(
+            {
+                "timestamp": {"$gte": start, "$lte": end},
+                "message_id": {"$exists": False},
+            },
+            {"$set": {"message_id": msg_id}},
+        )
+
+        if update_result.matched_count == 0:
+            data_dict["message_id"] = msg_id
+            data_dict["timestamp"] = dt
+            result = collection.insert_one(data_dict)
+            logger.info(f"{msg_id} - status={result.acknowledged}")
+            print(f"{msg_id} - status={result.acknowledged}")
         else:
-            t = f"Ignored - {message.id}"
-            logger.info(t)
-            add_log(t)
+            logger.info(f"{msg_id} - result={update_result.modified_count}")
+            print(f"{msg_id} - result={update_result.modified_count}")
 
     print("All messages saved to MongoDB.")
 
 
-with client:
-    client.loop.run_until_complete(main())
+if __name__ == "__main__":
+    if not API_ID or not API_HASH:
+        raise RuntimeError("API_ID and API_HASH must be set in .env")
+    try:
+        with client:
+            client.loop.run_until_complete(main())
+    except Exception as e:
+        logger.exception("save_data failed")
+        add_log(f"save_data failed: {e}", is_scraper=True)
+        raise

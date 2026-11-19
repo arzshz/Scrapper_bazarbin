@@ -16,26 +16,52 @@ def english_to_persian(text):
     return text.translate(translation_table)
 
 
-def parse_date(date_str: str) -> datetime.date:
-    date_str = persian_to_english(date_str.strip())
-    date_str = date_str.replace(" ", "")
+def parse_date(date_str: str, allow_compact: bool = True) -> datetime.date:
+    date_str = persian_to_english(str(date_str).strip())
+    if not date_str:
+        raise ValueError("❌ فرمت معتبر نیست.")
+
+    # Spaces are valid separators between date components. Try them as
+    # separators first ("1404 8 8" -> "1404/8/8") and then fall back to
+    # removing them ("1404 0819" -> "14040819"). The compact fallback is
+    # skipped when the string already contains explicit separators, so a
+    # malformed time cannot be absorbed as a day.
+    candidates = [date_str.replace(" ", "/")]
+    if allow_compact and not any(s in date_str for s in ("/", "-", "−", ":")):
+        candidates.append(date_str.replace(" ", ""))
+    candidates = list(dict.fromkeys(c for c in candidates if c))
+
+    last_error = None
+    for candidate in candidates:
+        try:
+            return _parse_date_value(candidate)
+        except ValueError as e:
+            last_error = e
+    if last_error is not None:
+        raise last_error
+    raise ValueError("❌ فرمت معتبر نیست.")
+
+
+def _parse_date_value(date_str: str) -> datetime.date:
     year, month, day = None, None, None
-    relative_date = ["Y", "y", "M", "W", "w", "D", "d", "NOW"]
-    for d in relative_date:
-        if d in date_str or date_str == "0":
-            year, month, day = parse_relative_date(date_str)
-            break
+
+    if date_str == "0" or date_str.upper() == "NOW":
+        year, month, day = parse_relative_date(date_str)
+    elif any(d in date_str for d in ("Y", "y", "M", "W", "w", "D", "d")):
+        year, month, day = parse_relative_date(date_str)
+
     if not (year or month or day):
         sep = ["/", "-", "−"]
+        is_digit = None
         for s in sep:
             if s in date_str:
                 try:
                     year, month, day = map(int, date_str.split(s))
-                    is_digit = "N"
-                    break
                 except ValueError:
                     raise ValueError("❌ فرمت معتبر نیست.")
-        else:
+                is_digit = "N"
+                break
+        if is_digit is None:
             is_digit = "T" if date_str.isdigit() else "F"
 
         if is_digit == "F" or (is_digit == "T" and len(date_str) < 6):
@@ -43,6 +69,9 @@ def parse_date(date_str: str) -> datetime.date:
         elif is_digit == "T":
             year = int(date_str[:4])
             month, day = parse_month_day(date_str[4:])
+
+    if year is None or month is None or day is None:
+        raise ValueError("❌ فرمت معتبر نیست.")
 
     if 1394 < year < 1425 and 0 < month < 13 and 0 < day < 32:
         jdate = jdatetime.date(year, month, day).togregorian()
@@ -72,7 +101,7 @@ def parse_relative_date(s: str):
     """
     tehran = pytz.timezone("Asia/Tehran")
     now = dt.now(tehran)
-    if s == "0" or s == "NOW":
+    if s == "0" or s.upper() == "NOW":
         return now.year, now.month, now.day
     years, months, days, weeks = get_date(s)
     if years != 0 or months != 0 or days != 0 or weeks != 0:
@@ -161,81 +190,97 @@ def parse_date_and_time(input_str: str) -> datetime.datetime:
       - "12:35"
       - "-2h-10m"
     """
-    input_str = persian_to_english(input_str.strip())
+    input_str = persian_to_english(str(input_str).strip())
+    if not input_str:
+        raise ValueError("❌ فرمت معتبر نیست.")
 
-    # Split by spaces to separate date and time parts
     parts = input_str.split()
 
-    # Check if input is time-only
+    # "0" / "now" -> current moment, shifted so the search window is centered on now
     if len(parts) == 1 and parts[0].upper() in ["0", "NOW"]:
         return dt.now(tehran_tz) - timedelta(minutes=2, seconds=30)
-    elif len(parts) == 1 and is_time(parts[0]):
-        # Time only - use today's date
+
+    # Time-only input (e.g. "12:35", "12 35", "-2h -10m")
+    if is_time(input_str):
         return parse_time(input_str)
-    elif len(parts) == 2 and is_time(" ".join(parts)):
-        # It's time-only like "12 35"
-        return parse_time(" ".join(parts))
 
-    # Not time-only, so parse as date + time
-    date_part = parts[0]
-    time_part = " ".join(parts[1:])
+    # Date + time: try the shortest date prefix first so trailing tokens stay
+    # as the time part ("1404 8 8 12 35" -> 1404/8/8 + 12:35).
+    for k in range(1, len(parts)):
+        date_part = " ".join(parts[:k])
+        time_part = " ".join(parts[k:])
+        try:
+            date_obj = parse_date(date_part, allow_compact=False)
+        except ValueError:
+            continue
+        try:
+            time_obj = parse_time(time_part)
+        except ValueError:
+            continue
+        return _combine_date_and_time(date_obj, time_obj, time_part)
+
+    # Date only
+    date_obj = parse_date(input_str)
+    return tehran_tz.localize(dt.combine(date_obj, datetime.time(0, 0)))
+
+
+def _combine_date_and_time(date_obj, time_obj, time_part):
     now = dt.now(tehran_tz)
-
-    date_obj = parse_date(date_part)
-    date_obj = dt.combine(date_obj, now.time())
-
-    if time_part:
-        time_obj = parse_time(time_part)
-        is_relative = is_relative_time(time_part)
-        if is_relative:
-            delta = relativedelta(time_obj, now)
-            result = date_obj + delta
-        else:
-            result = date_obj.replace(
-                hour=time_obj.hour, minute=time_obj.minute, second=0, microsecond=0
-            )
+    if is_relative_time(time_part):
+        # Relative times are applied to the current clock time on the target date.
+        result = dt.combine(date_obj, now.time()) + relativedelta(time_obj, now)
     else:
-        result = date_obj.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    # Add Tehran timezone
-    result = tehran_tz.localize(result)
-
-    return result
+        result = dt.combine(date_obj, time_obj.time())
+    return tehran_tz.localize(result)
 
 
 def is_time(input_str: str) -> bool:
-    count_sep_1 = get_count_as_input(input_str, " ")
-    count_sep_2 = get_count_as_input(input_str, ":")
-    if (count_sep_1 < 1 and count_sep_2 < 2) or (count_sep_1 < 2 and count_sep_2 < 1):
-        formatted_str = input_str.replace(" ", "").replace(":", "")
-        if formatted_str.isdigit() and len(formatted_str) < 5:
-            return True
+    compact = input_str.replace(" ", "")
+    if not compact:
+        return False
 
-    # check for containing other symbols
-    for ch in input_str:
+    # Absolute time: at most 4 digits and at most one colon
+    # (e.g. "12:35", "1235", "12 35", "0 11").
+    if compact.count(":") <= 1:
+        digits = compact.replace(":", "")
+        if digits.isdigit() and len(digits) <= 4:
+            if ":" not in compact or all(compact.split(":")):
+                return True
+
+    # Relative time: must use the h/m units (e.g. "-2h-10m", "2h 10m").
+    # Note: uppercase "M" belongs to dates (months), not minutes.
+    if "h" not in compact and "m" not in compact:
+        return False
+
+    # When spaced, every token must be a relative-time chunk. This stops
+    # "1404 8 8 -2h" (a date plus a time) from being treated as time-only.
+    tokens = input_str.split()
+    if len(tokens) > 1 and not all(_is_relative_time_token(t) for t in tokens):
+        return False
+
+    # Only digits, signs and the h/m units are allowed
+    for ch in compact:
         if not ch.isalnum() and ch not in ["-", "+"]:
             return False
-
-    # must not contain any other alphabetic characters
-    for ch in input_str:
+    for ch in compact:
         if ch.isalpha() and ch.lower() not in ("h", "m"):
             return False
 
-    input_str = (
-        input_str.replace(" ", "")
-        .replace("h", "")
-        .replace("m", "")
-        .replace("+", "")
-        .replace("-", "")
+    stripped = (
+        compact.replace("h", "").replace("m", "").replace("+", "").replace("-", "")
     )
-    if input_str.isdigit():
-        return True
-    return False
+    return stripped.isdigit()
+
+
+def _is_relative_time_token(token: str) -> bool:
+    if not token or token[-1] not in ("h", "m"):
+        return False
+    return token[:-1].lstrip("+-").isdigit()
 
 
 def parse_time(time_str: str) -> dt:
     """
-    Parse time string and return datetime.time object.
+    Parse time string and return datetime object.
     Supports formats:
       - HH:MM (e.g., "12:35")
       - HHMM (e.g., "1235")
@@ -243,44 +288,39 @@ def parse_time(time_str: str) -> dt:
       - -Xh-Ym (relative time, e.g., "-2h-10m")
       - -Xh -Ym (relative time with space, e.g., "-2h -10m")
     """
-    time_str = persian_to_english(time_str.strip())
-    hours = minutes = is_relative = dt_object = None
+    time_str = persian_to_english(str(time_str).strip())
+    if not time_str:
+        raise ValueError("❌ فرمت معتبر نیست.")
 
-    relative_date = ["h", "m"]
-    for d in relative_date:
-        if d in time_str:
-            dt_object = parse_relative_time(time_str)
-            hours, minutes, is_relative = dt_object.hour, dt_object.minute, True
+    if is_relative_time(time_str):
+        return parse_relative_time(time_str)
+
+    hours = minutes = None
+    for s in [":", " "]:
+        if s in time_str:
+            parts = time_str.split(s)
+            if len(parts) != 2:
+                raise ValueError("❌ فرمت معتبر نیست.")
+            try:
+                hours, minutes = map(int, parts)
+            except ValueError:
+                raise ValueError("❌ فرمت معتبر نیست.")
             break
-    if not (hours or minutes):
-        sep = [":", " "]
-        for s in sep:
-            if s in time_str:
-                try:
-                    hours, minutes = map(int, time_str.split(s))
-                    is_digit = "N"
-                except ValueError:
-                    raise ValueError("❌ فرمت معتبر نیست.")
-                break
-        else:
-            is_digit = "T" if time_str.isdigit() else "F"
-
-        if is_digit == "F" or (is_digit == "T" and len(time_str) > 5):
+    else:
+        if not time_str.isdigit() or len(time_str) > 5:
             raise ValueError("❌ فرمت معتبر نیست.")
-        elif is_digit == "T":
-            hours, minutes = parse_hour_minute(time_str)
+        hours, minutes = parse_hour_minute(time_str)
 
     if (
         hours is not None
         and minutes is not None
-        and 0 <= hours <= 24
+        and 0 <= hours <= 23
         and 0 <= minutes <= 59
     ):
-        if is_relative:
-            return dt_object
-        return dt.now(tehran_tz).replace(hour=hours, minute=minutes)
-    else:
-        raise ValueError("❌ فرمت معتبر نیست.")
+        return dt.now(tehran_tz).replace(
+            hour=hours, minute=minutes, second=0, microsecond=0
+        )
+    raise ValueError("❌ فرمت معتبر نیست.")
 
 
 def is_relative_time(time_str):
@@ -294,7 +334,7 @@ def is_relative_time(time_str):
 
 def parse_relative_time(s: str):
     """
-    Parse a string like '-3h-5m' or '-3h+10m' into (hours, minutes) in Tehran timezone.
+    Parse a string like '-3h-5m' or '-3h+10m' into a datetime in Tehran timezone.
     Units:
       h = hours, m = minutes
     """
@@ -309,14 +349,6 @@ def parse_relative_time(s: str):
         raise ValueError("❌ فرمت معتبر نیست.")
 
 
-def get_count_as_input(input_str, sep):
-    count = 0
-    for ch in input_str:
-        if ch == sep:
-            count += 1
-    return count
-
-
 def parse_hour_minute(time_str: str):
     if len(time_str) == 4:
         hour = int(time_str[:2])
@@ -326,8 +358,8 @@ def parse_hour_minute(time_str: str):
         h1, m1 = int(time_str[:2]), int(time_str[2:])  # hhm
         h2, m2 = int(time_str[0]), int(time_str[1:])  # hmm
 
-        valid_hhm = 0 <= h1 <= 24 and 0 <= m1 <= 59
-        valid_hmm = 0 <= h2 <= 24 and 0 <= m2 <= 59
+        valid_hhm = 0 <= h1 <= 23 and 0 <= m1 <= 59
+        valid_hmm = 0 <= h2 <= 23 and 0 <= m2 <= 59
 
         if valid_hhm and not valid_hmm:
             hour, minute = h1, m1
@@ -339,7 +371,7 @@ def parse_hour_minute(time_str: str):
             raise ValueError(
                 "❌ ساعت ابهام دارد. لطفا از : بین اجزای تاریخ اسفاده کنید."
             )
-    elif 0 <= int(time_str) <= 24:
+    elif 0 <= int(time_str) <= 23:
         hour, minute = int(time_str), 0
     else:
         raise ValueError("❌ فرمت معتبر نیست.")

@@ -1,5 +1,4 @@
 from pymongo import MongoClient
-from datetime import timedelta
 
 # Connect to MongoDB
 client = MongoClient("mongodb://localhost:27017/")
@@ -10,17 +9,18 @@ collection = db["prices"]
 docs = list(collection.find({"timestamp": {"$exists": True}}).sort("timestamp", 1))
 
 to_delete = []
-prev_ts = None
+seen_timestamps = set()
 
 for doc in docs:
-    ts = doc["timestamp"]
-    if prev_ts is not None:
-        # Check difference
-        if (ts - prev_ts) < timedelta(minutes=1):
-            to_delete.append(doc["_id"])
-    prev_ts = ts
+    timestamp = doc["timestamp"]
+    # Only remove exact duplicates. Distinct posts may legitimately share a
+    # minute (the channel can publish more than once per minute).
+    if timestamp in seen_timestamps:
+        to_delete.append(doc["_id"])
+    else:
+        seen_timestamps.add(timestamp)
 
-# Remove documents with too-close timestamps
+# Remove documents with duplicate timestamps
 if to_delete:
     result = collection.delete_many({"_id": {"$in": to_delete}})
     print(f"Deleted {result.deleted_count} documents.")
