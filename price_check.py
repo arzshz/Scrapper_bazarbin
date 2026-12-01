@@ -26,7 +26,9 @@ GOLD_ITEMS = (
 
 # Bidirectional marks sometimes wrap prices in channel posts.
 BIDI_MARKS = dict.fromkeys(
-    map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"),
+    map(
+        ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"
+    ),
     None,
 )
 
@@ -60,18 +62,33 @@ def _number(value):
         return None
 
 
+def _has_prices(table):
+    """True when a gold table contains at least one usable price."""
+    if not isinstance(table, dict):
+        return False
+    return any(_number(value) is not None for value in table.values())
+
+
 def _table(gold_prices):
-    """Pick the non-empty gold table (tala.ir, estjt.ir, ...)."""
+    """Pick the gold table (tala.ir, estjt.ir, ...) with real prices."""
     if not isinstance(gold_prices, dict):
         return {}
+
+    candidates = []
     for key in ("tala.ir", "estjt.ir"):
         table = gold_prices.get(key)
         if isinstance(table, dict) and table:
+            candidates.append(table)
+    candidates += [
+        table
+        for key, table in gold_prices.items()
+        if key not in ("tala.ir", "estjt.ir") and isinstance(table, dict) and table
+    ]
+
+    for table in candidates:
+        if _has_prices(table):
             return table
-    for table in gold_prices.values():
-        if isinstance(table, dict) and table:
-            return table
-    return {}
+    return candidates[0] if candidates else {}
 
 
 def _parse_post(post_text):
@@ -96,13 +113,19 @@ def compare_usdt(db_usdt, post_usdt):
         db_entry = db_usdt.get(venue)
         if not isinstance(db_entry, dict):
             continue
-        for field in ("ask", "bid"):
-            post_price = _number(entry.get(field))
-            db_price = _number(db_entry.get(field))
-            if post_price is None or db_price is None:
-                continue
-            if post_price != db_price:
-                mismatches += 1
+
+        post_ask = _number(entry.get("ask"))
+        post_bid = _number(entry.get("bid"))
+        db_ask = _number(db_entry.get("ask"))
+        db_bid = _number(db_entry.get("bid"))
+        if None in (post_ask, post_bid, db_ask, db_bid):
+            continue
+
+        # Older records stored the columns in the opposite order, so compare
+        # as an unordered pair and never report a pure swap as a correction.
+        post_pair = sorted((post_ask, post_bid))
+        db_pair = sorted((db_ask, db_bid))
+        mismatches += sum(1 for a, b in zip(post_pair, db_pair) if a != b)
     return mismatches
 
 
@@ -110,10 +133,7 @@ def _gold_values(doc):
     table = _table(doc.get("gold_prices"))
     stocks = doc.get("stocks") if isinstance(doc.get("stocks"), dict) else {}
 
-    values = {
-        key: _number(table.get(key))
-        for key in GOLD_ITEMS
-    }
+    values = {key: _number(table.get(key)) for key in GOLD_ITEMS}
     values["ounce"] = _number(stocks.get("xauusd")) or _number(table.get("ounce"))
     values["silver"] = (
         _number(stocks.get("xagusd"))
@@ -156,7 +176,12 @@ def compare_gold(db_doc, post_doc):
 
 
 def build_correction(db_doc, post_text):
-    """Return the corrected USDT/gold blocks for a forwarded post, if any."""
+    """Return the corrected USDT/gold blocks for a forwarded post, if any.
+
+    Each selected block contains every row of that section (all exchanges and
+    the median for USDT, every gold item for gold), not just the values that
+    were wrong.
+    """
     if not isinstance(db_doc, dict):
         return ""
 

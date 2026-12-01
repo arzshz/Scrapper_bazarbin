@@ -241,6 +241,22 @@ def _usd_section(usd):
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
+def _usdt_display_pair(value):
+    """Return (ask, bid) for display, repairing legacy swapped records.
+
+    Channel posts list the ask (sell) price before the bid. Older text imports
+    stored that first column as "bid", so those records have bid > ask. Swap
+    them back so the ask is always rendered first.
+    """
+    ask, bid = value.get("ask"), value.get("bid")
+    ask_number, bid_number = _to_number(ask), _to_number(bid)
+    if ask_number is None or bid_number is None:
+        return ask, bid
+    if bid_number > ask_number:
+        return bid, ask
+    return ask, bid
+
+
 def _usdt_section(usdt):
     if not isinstance(usdt, dict) or not usdt:
         return ""
@@ -274,10 +290,10 @@ def _usdt_section(usdt):
         position = value.get("emoji_position") if isinstance(value, dict) else None
 
         if isinstance(value, dict):
-            bid, ask = value.get("bid"), value.get("ask")
-            if _is_missing(bid) and _is_missing(ask):
+            ask, bid = _usdt_display_pair(value)
+            if _is_missing(ask) and _is_missing(bid):
                 continue
-            prices = f"{to_str(bid)} | {to_str(ask)}"
+            prices = f"{to_str(ask)} | {to_str(bid)}"
         else:
             if _is_missing(value):
                 continue
@@ -407,7 +423,32 @@ def _gold_section(gold_prices, stocks, usdt):
         None,
     )
 
-    table = tala or estjt
+    def usable(candidate):
+        if not isinstance(candidate, dict):
+            return False
+        return any(
+            _gold_number(_extract_price(candidate.get(key))) is not None
+            for key in (
+                "18_karat_gold",
+                "new_coin",
+                "old_coin",
+                "half_coin",
+                "quarter_coin",
+                "ounce",
+            )
+        )
+
+    # Prefer tala.ir, but fall back to estjt.ir when tala.ir has no usable
+    # prices (its cells are sometimes "خطا").
+    if not usable(tala) and usable(estjt):
+        table = estjt
+    else:
+        table = tala or estjt
+    if not isinstance(table, dict) or not table:
+        for value in gold_prices.values():
+            if usable(value):
+                table = value
+                break
     if not isinstance(table, dict) or not table:
         for value in gold_prices.values():
             if isinstance(value, dict) and value:

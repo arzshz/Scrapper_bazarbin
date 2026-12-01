@@ -238,10 +238,11 @@ def fill_usdt(final_dict, start, end):
         if len(parts) < 2:
             continue
 
-        bid = to_int(
+        # Channel posts list the ask (sell) price first, then the bid.
+        ask = to_int(
             parts[0].split(":")[-1].replace("✴️", "").replace("❇️", "").strip()
         )
-        ask = to_int(parts[1].replace("✴️", "").replace("❇️", "").strip())
+        bid = to_int(parts[1].replace("✴️", "").replace("❇️", "").strip())
 
         entry = usdt.setdefault(name, {"ask": "", "bid": ""})
         entry["bid"] = bid
