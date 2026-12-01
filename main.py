@@ -10,6 +10,7 @@ from telebot import types
 from get_text_from_db import get_text
 from log import add_log
 from parsers import parse_date_and_time, tehran_tz, english_to_persian
+from price_check import build_correction
 from secret import *
 
 # Telegram's "Markdown"/"MarkdownV2" parsers reject ordinary text containing
@@ -51,6 +52,33 @@ def markdown_to_entities(text):
 
     parts.append(text[position:])
     return "".join(parts), entities
+
+
+def forwarded_post_text(sent_message):
+    """Return a forwarded post's text with its [label](url) links restored.
+
+    Telegram stores Markdown links as text_link entities, so message.text only
+    contains the labels. Restoring them lets the post parser recognise venues.
+    """
+    text = getattr(sent_message, "text", None) or ""
+    entities = getattr(sent_message, "entities", None) or []
+    links = [
+        entity
+        for entity in entities
+        if getattr(entity, "type", None) == "text_link" and getattr(entity, "url", None)
+    ]
+    if not links:
+        return text
+
+    units = text.encode("utf-16-le")
+    # Work backwards so the earlier UTF-16 offsets stay valid.
+    for entity in sorted(links, key=lambda item: item.offset, reverse=True):
+        start = entity.offset * 2
+        end = (entity.offset + entity.length) * 2
+        label = units[start:end].decode("utf-16-le")
+        replacement = f"[{label}]({entity.url})".encode("utf-16-le")
+        units = units[:start] + replacement + units[end:]
+    return units.decode("utf-16-le")
 
 
 class BazarBinBot(telebot.TeleBot):
@@ -176,10 +204,26 @@ def handle_date_input(message):
         if msg and "message_id" in msg and CHANNEL_USERNAME:
             try:
                 msg_id = int(msg["message_id"])
-                bot.forward_message(chat_id, _channel_chat_id(), msg_id)
-                return
+                sent = bot.forward_message(chat_id, _channel_chat_id(), msg_id)
             except Exception as e:
                 add_log(f"Could not forward message {msg.get('message_id')}: {e}")
+            else:
+                # The database may have been corrected after the post was
+                # published; send the fixed USDT/gold blocks right after it.
+                correction = ""
+                try:
+                    correction = build_correction(msg, forwarded_post_text(sent))
+                except Exception as e:
+                    add_log(f"Price correction failed for message {msg_id}: {e}")
+                if correction:
+                    bot.send_message(
+                        chat_id,
+                        correction,
+                        parse_mode="Markdown",
+                        disable_web_page_preview=True,
+                    )
+                    add_log(f"Sent price correction for message {msg_id}")
+                return
 
         if msg:
             txt = get_text(msg)

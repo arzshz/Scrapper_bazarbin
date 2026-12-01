@@ -6,7 +6,9 @@ lines = None
 # Bidirectional control characters that Telegram posts sometimes contain
 # (RLM/LRM etc.). They must be removed before parsing numbers.
 BIDI_MARKS = dict.fromkeys(
-    map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"),
+    map(
+        ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"
+    ),
     None,
 )
 
@@ -221,20 +223,23 @@ def fill_usdt(final_dict, start, end):
             name = match.group(1).strip().lower()
         else:
             # Newer posts use plain links: "Nobitex (https://...): ..."
-            plain = re.match(r"^\W*([^\s(]+)\s*\(https?://", line)
-            if not plain:
-                continue
-            name = plain.group(1).strip().lower()
+            plain = re.match(r"^\W*([^(]+?)\s*\(https?://", line)
+            if plain:
+                name = plain.group(1).strip().lower()
+            else:
+                # Forwarded posts may keep only the label: "Nobitex: ..."
+                label = re.match(r"^\W*([^:]+?)\s*:", line)
+                if not label:
+                    continue
+                name = label.group(1).strip().lower()
+        # "Nobitex 150" and "Nobitex_150" address the same venue.
+        name = re.sub(r"\s+", "_", name)
         parts = line.split("|")
         if len(parts) < 2:
             continue
 
         bid = to_int(
-            parts[0]
-            .split(":")[-1]
-            .replace("✴️", "")
-            .replace("❇️", "")
-            .strip()
+            parts[0].split(":")[-1].replace("✴️", "").replace("❇️", "").strip()
         )
         ask = to_int(parts[1].replace("✴️", "").replace("❇️", "").strip())
 
@@ -358,9 +363,7 @@ def fill_stocks(final_dict, start, end):
                 break
 
             entry = {"price": to_int(price_match.group(0))}
-            change_match = re.search(
-                r"\(\s*([+-]?\d+(?:\.\d+)?)\s*%\s*\)", after
-            )
+            change_match = re.search(r"\(\s*([+-]?\d+(?:\.\d+)?)\s*%\s*\)", after)
             if change_match:
                 entry["change"] = float(change_match.group(1))
             stocks[key] = entry

@@ -35,8 +35,7 @@ usdt_link = {
     "nobitex_5000": "https://nobitex.ir/panel/exchange/usdt-irt/",
     "nobitex": "https://nobitex.ir/panel/exchange/usdt-irt/",
     "wallex": (
-        "https://wallex.ir/app/trade/USDTTMN?"
-        "trade-type=spot&trade-history=spot"
+        "https://wallex.ir/app/trade/USDTTMN?" "trade-type=spot&trade-history=spot"
     ),
     "bitpin": "https://bitpin.ir/trade/USDT_IRT?side=buy&tab=spot",
     "ramzinex": "https://ramzinex.com/app/markets/11/spot",
@@ -158,14 +157,15 @@ def _format_value(value):
         if "buy" in value or "sell" in value:
             return f"{to_str(value.get('buy'))} | {to_str(value.get('sell'))}"
         return " | ".join(
-            f"{key.replace('_', ' ')}: {to_str(item)}"
-            for key, item in value.items()
+            f"{key.replace('_', ' ')}: {to_str(item)}" for key, item in value.items()
         )
     return to_str(value)
 
 
 def _usd_venue(key):
-    return _named(usd_venue_names.get(key, key.replace("_", " ")), usd_venue_links.get(key))
+    return _named(
+        usd_venue_names.get(key, key.replace("_", " ")), usd_venue_links.get(key)
+    )
 
 
 def _usd_relative_lines(label, value):
@@ -361,21 +361,13 @@ def _bubble_dict(gold_parts, usdt):
             bubbles["18_karat_gold"] = _bubble_amount(global_price - gold_gr)
             gold_gr_900 = (gold_gr * 900) / 750
             if coin:
-                bubbles["new_coin"] = _bubble_amount(
-                    coin - (8.133 * gold_gr_900)
-                )
+                bubbles["new_coin"] = _bubble_amount(coin - (8.133 * gold_gr_900))
             if o_coin:
-                bubbles["old_coin"] = _bubble_amount(
-                    o_coin - (8.133 * gold_gr_900)
-                )
+                bubbles["old_coin"] = _bubble_amount(o_coin - (8.133 * gold_gr_900))
             if n_coin:
-                bubbles["half_coin"] = _bubble_amount(
-                    n_coin - (4.066 * gold_gr_900)
-                )
+                bubbles["half_coin"] = _bubble_amount(n_coin - (4.066 * gold_gr_900))
             if q_coin:
-                bubbles["quarter_coin"] = _bubble_amount(
-                    q_coin - (2.033 * gold_gr_900)
-                )
+                bubbles["quarter_coin"] = _bubble_amount(q_coin - (2.033 * gold_gr_900))
     return bubbles
 
 
@@ -410,9 +402,7 @@ def _gold_section(gold_prices, stocks, usdt):
         (
             value
             for key, value in gold_prices.items()
-            if "estjt" in str(key).lower()
-            and isinstance(value, dict)
-            and value
+            if "estjt" in str(key).lower() and isinstance(value, dict) and value
         ),
         None,
     )
@@ -522,21 +512,16 @@ def _fees_section(crypto):
     if not _is_missing(btc) or not _is_missing(eth):
         lines = ["Average Simple Transaction Fee"]
         if not _is_missing(btc):
-            lines.append(
-                f"[BTC](https://blockchair.com/bitcoin): ${to_str(btc)}"
-            )
+            lines.append(f"[BTC](https://blockchair.com/bitcoin): ${to_str(btc)}")
         if not _is_missing(eth):
-            lines.append(
-                f"[ETH](https://etherscan.io/gastracker): ${to_str(eth)}"
-            )
+            lines.append(f"[ETH](https://etherscan.io/gastracker): ${to_str(eth)}")
         return "\n".join(lines)
 
     gas = crypto.get("eth_gas")
     if isinstance(gas, (list, tuple)) and gas:
         values = " | ".join(to_str(item) for item in gas)
         return (
-            "Ethereum Gas\n"
-            f"[Etherscan](https://etherscan.io/gastracker): {values}"
+            "Ethereum Gas\n" f"[Etherscan](https://etherscan.io/gastracker): {values}"
         )
     return ""
 
@@ -598,9 +583,7 @@ def _stocks_section(stocks):
 
     keys = [key for key in stock_dict if key in stocks]
     keys += [
-        key
-        for key in stocks
-        if key not in stock_dict and key not in skip_stock_pairs
+        key for key in stocks if key not in stock_dict and key not in skip_stock_pairs
     ]
 
     lines = []
@@ -650,11 +633,19 @@ def get_text(the_dict):
     sections = [
         _usd_section(currency.get("usd")),
         _usdt_section(currency.get("usdt")),
-        _gold_section(
-            the_dict.get("gold_prices"), stocks, currency.get("usdt")
-        ),
+        _gold_section(the_dict.get("gold_prices"), stocks, currency.get("usdt")),
         _fees_section(crypto),
         _crypto_section(crypto, stocks),
         _stocks_section(stocks),
     ]
     return "\n\n\n".join(section for section in sections if section)
+
+
+def get_usdt_section(usdt):
+    """Render only the USDT block (used for price-correction messages)."""
+    return _usdt_section(usdt)
+
+
+def get_gold_section(gold_prices, stocks, usdt):
+    """Render only the gold block (used for price-correction messages)."""
+    return _gold_section(gold_prices, stocks, usdt)

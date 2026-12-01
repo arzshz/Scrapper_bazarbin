@@ -147,9 +147,7 @@ def get_json_data(the_data):
                     continue
                 price = to_int(str(v1.get("price", "")).replace("$", ""))
                 key = gold_dict.get(k1, k1.strip().lower().replace(" ", "_"))
-                data_dict["gold_prices"]["tala.ir"].update(
-                    {key: {"price": price}}
-                )
+                data_dict["gold_prices"]["tala.ir"].update({key: {"price": price}})
         elif k == "Cryptocurrency":
             for k1, v1 in v.items():
                 if not isinstance(v1, dict):
