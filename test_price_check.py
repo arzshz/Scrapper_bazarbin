@@ -96,8 +96,7 @@ def main():
 
     # A post with USDT but no gold section used to lose all USDT values.
     usdt_only = get_data(
-        "USDT (تتر)\n"
-        "[Nobitex](https://nobitex.ir/): 201,000 | 199,000\n"
+        "USDT (تتر)\n" "[Nobitex](https://nobitex.ir/): 201,000 | 199,000\n"
     )
     check(
         "USDT section closes without a gold header",
@@ -116,11 +115,17 @@ def main():
     # A row that the channel never listed must not trigger a correction.
     omitted = channel_post(gold_errors=False, omit_half=True)
     omitted_post = price_check._parse_post(omitted)
-    check("omitted gold row is ignored", price_check.compare_gold(DB_DOC, omitted_post) == 0)
+    check(
+        "omitted gold row is ignored",
+        price_check.compare_gold(DB_DOC, omitted_post) == 0,
+    )
 
     # A correct post must produce no correction.
     correct = channel_post(gold_errors=False)
-    check("correct post has no correction", price_check.build_correction(DB_DOC, correct) == "")
+    check(
+        "correct post has no correction",
+        price_check.build_correction(DB_DOC, correct) == "",
+    )
 
     # USDT threshold: more than 3 wrong prices.
     for count in (3, 4):
@@ -139,7 +144,10 @@ def main():
         )
         check(f"{count} wrong USDT values counted", bad == count)
         has_usdt = "USDT (تتر)" in price_check.build_correction(db, correct)
-        check(f"{count} wrong USDT values -> correction={count > 3}", has_usdt == (count > 3))
+        check(
+            f"{count} wrong USDT values -> correction={count > 3}",
+            has_usdt == (count > 3),
+        )
 
     # Gold coins above 1000 million toman must still compare correctly.
     big_coin = copy.deepcopy(DB_DOC)
