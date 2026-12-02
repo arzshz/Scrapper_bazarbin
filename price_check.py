@@ -303,9 +303,7 @@ def build_correction(db_doc, post_text):
 
     if compare_usdt(db_usdt, post_usdt) > USDT_MISMATCH_LIMIT:
         render_usdt = _usdt_with_post_emoji(db_usdt, post_usdt)
-        usdt_text = get_usdt_section(
-            render_usdt, median_price=usdt_median(render_usdt)
-        )
+        usdt_text = get_usdt_section(render_usdt, median_price=usdt_median(render_usdt))
         if usdt_text:
             sections.append(usdt_text)
 
