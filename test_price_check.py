@@ -4,10 +4,12 @@ Run with:  python test_price_check.py
 """
 
 import copy
+import re
 from datetime import datetime
 
 from parsers import parse_date_and_time, tehran_tz
 from modify.db_data import get_data
+from get_text_from_db import get_usdt_section
 import price_check
 
 GOLD_ROWS = (
@@ -189,6 +191,53 @@ def main():
         )
         == 1,
     )
+
+    # The correction must keep the channel's row order and exact labels.
+    ordered = {
+        "nobitex_150": {"ask": 100, "bid": 99},
+        "nobitex_5000": {"ask": 101, "bid": 100},
+        "wallex": {"ask": 102, "bid": 101},
+        "bitpin": {"ask": 103, "bid": 102},
+        "ramzinex": {"ask": 104, "bid": 103},
+    }
+    lines = get_usdt_section(ordered).splitlines()
+    labels = [re.match(r"\[([^\]]+)\]", line).group(1) for line in lines[1:]]
+    check(
+        "USDT order and labels match the channel",
+        labels == ["Nobitex_150", "Nobitex_5000", "Wallex", "Bitpin", "Ramzinex"],
+    )
+
+    # Legacy documents stored the channel columns swapped; render them back.
+    legacy_order = {
+        key: {"ask": value["bid"], "bid": value["ask"]}
+        for key, value in ordered.items()
+    }
+    lines = get_usdt_section(legacy_order).splitlines()
+    check("legacy rows are swapped back", "100 | 99" in lines[1])
+
+    # A genuine crossed quote (bid > ask) in a current document is not swapped.
+    crossed = {
+        "nobitex": {"ask": 101, "bid": 100},
+        "tabdeal": {"ask": 99, "bid": 100},
+    }
+    lines = get_usdt_section(crossed).splitlines()
+    check("crossed quote is rendered as stored", "99 | 100" in lines[2])
+
+    # Emoji markers from the forwarded post are kept in the correction.
+    emoji_post = channel_post(gold_errors=False).replace(
+        "[Bitpin](https://bitpin.ir/trade/USDT_IRT?side=buy&tab=spot): 203,000 | 201,000",
+        "[Bitpin](https://bitpin.ir/trade/USDT_IRT?side=buy&tab=spot): 203,000 | 201,000 ❇️",
+    )
+    wrong_db = copy.deepcopy(DB_DOC)
+    for venue, field in (
+        ("nobitex", "ask"),
+        ("nobitex", "bid"),
+        ("wallex", "ask"),
+        ("wallex", "bid"),
+    ):
+        wrong_db["currency_rates"]["usdt"][venue][field] += 7
+    emoji_corr = price_check.build_correction(wrong_db, emoji_post)
+    check("channel emoji is kept", "203,000 | 201,000 ❇️" in emoji_corr)
 
     # Legacy databases stored ask and bid in the opposite order.
     legacy = copy.deepcopy(DB_DOC)

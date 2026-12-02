@@ -42,8 +42,8 @@ usdt_link = {
     "tabdeal": "https://tabdeal.org/panel/trade/USDT_IRT?trade_type=spot",
 }
 usdt_names = {
-    "nobitex_150": "Nobitex 150",
-    "nobitex_5000": "Nobitex 5000",
+    "nobitex_150": "Nobitex_150",
+    "nobitex_5000": "Nobitex_5000",
     "nobitex": "Nobitex",
     "wallex": "Wallex",
     "bitpin": "Bitpin",
@@ -241,18 +241,33 @@ def _usd_section(usd):
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
-def _usdt_display_pair(value):
-    """Return (ask, bid) for display, repairing legacy swapped records.
+def _usdt_is_legacy(usdt):
+    """True when a document stored the channel's first column as "bid".
 
-    Channel posts list the ask (sell) price before the bid. Older text imports
-    stored that first column as "bid", so those records have bid > ask. Swap
-    them back so the ask is always rendered first.
+    Older text imports saved the channel's ask column under "bid", so almost
+    every venue has bid > ask. A few genuine crossed quotes can also have
+    bid > ask, so decide once per document instead of per venue.
     """
+    ask_higher = 0
+    bid_higher = 0
+    for key, value in usdt.items():
+        if key in ("median", "median_price") or not isinstance(value, dict):
+            continue
+        ask = _to_number(value.get("ask"))
+        bid = _to_number(value.get("bid"))
+        if ask is None or bid is None:
+            continue
+        if ask > bid:
+            ask_higher += 1
+        elif bid > ask:
+            bid_higher += 1
+    return bid_higher > ask_higher
+
+
+def _usdt_display_pair(value, legacy):
     ask, bid = value.get("ask"), value.get("bid")
     ask_number, bid_number = _to_number(ask), _to_number(bid)
-    if ask_number is None or bid_number is None:
-        return ask, bid
-    if bid_number > ask_number:
+    if legacy and ask_number is not None and bid_number is not None:
         return bid, ask
     return ask, bid
 
@@ -270,27 +285,19 @@ def _usdt_section(usdt):
     else:
         lines = [f"USDT (تتر): {to_str(median_price)}"]
 
-    order = [
-        "nobitex",
-        "wallex",
-        "bitpin",
-        "ramzinex",
-        "tabdeal",
-        "nobitex_150",
-        "nobitex_5000",
-    ]
-    keys = [key for key in order if key in usdt]
-    keys += [key for key in usdt if key not in order and key != "median"]
+    legacy = _usdt_is_legacy(usdt)
 
-    for key in keys:
-        if key == "median":
+    # Keep the order the channel post used. The parser inserts venues in the
+    # order they appear, so iterating the document preserves it.
+    for key in usdt:
+        if key in ("median", "median_price"):
             continue
         value = usdt.get(key)
         emoji = value.get("emoji") if isinstance(value, dict) else None
         position = value.get("emoji_position") if isinstance(value, dict) else None
 
         if isinstance(value, dict):
-            ask, bid = _usdt_display_pair(value)
+            ask, bid = _usdt_display_pair(value, legacy)
             if _is_missing(ask) and _is_missing(bid):
                 continue
             prices = f"{to_str(ask)} | {to_str(bid)}"
@@ -306,7 +313,7 @@ def _usdt_section(usdt):
             else:
                 prices = f"{prices} {emoji}"
 
-        name = usdt_names.get(key, key.replace("_", " ").title())
+        name = usdt_names.get(key, key)
         lines.append(f"{_named(name, usdt_link.get(key))}: {prices}")
 
     return "\n".join(lines)

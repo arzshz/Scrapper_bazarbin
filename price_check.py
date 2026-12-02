@@ -231,6 +231,30 @@ def compare_gold(db_doc, post_doc):
     return mismatches
 
 
+def _usdt_with_post_emoji(db_usdt, post_usdt):
+    """Copy channel emoji markers onto the database rows for rendering.
+
+    The database import does not always keep ✴️/❇️ markers, but the forwarded
+    post still has them. Copying them keeps the correction looking like the
+    channel message without modifying the stored document.
+    """
+    merged = {
+        key: dict(value) if isinstance(value, dict) else value
+        for key, value in db_usdt.items()
+    }
+    for venue, entry in post_usdt.items():
+        if venue in ("median", "median_price") or not isinstance(entry, dict):
+            continue
+        emoji = entry.get("emoji")
+        if not emoji:
+            continue
+        target = merged.get(venue)
+        if isinstance(target, dict):
+            target["emoji"] = emoji
+            target["emoji_position"] = entry.get("emoji_position")
+    return merged
+
+
 def build_correction(db_doc, post_text):
     """Return the corrected USDT/gold blocks for a forwarded post, if any.
 
@@ -258,7 +282,7 @@ def build_correction(db_doc, post_text):
     sections = []
 
     if compare_usdt(db_usdt, post_usdt) > USDT_MISMATCH_LIMIT:
-        usdt_text = get_usdt_section(db_usdt)
+        usdt_text = get_usdt_section(_usdt_with_post_emoji(db_usdt, post_usdt))
         if usdt_text:
             sections.append(usdt_text)
 
