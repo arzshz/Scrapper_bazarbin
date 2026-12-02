@@ -9,7 +9,12 @@ contains only the corrected USDT and/or gold block.
 import statistics
 import threading
 
-from get_text_from_db import get_gold_section, get_usdt_section
+from get_text_from_db import (
+    _usdt_display_pair,
+    _usdt_is_legacy,
+    get_gold_section,
+    get_usdt_section,
+)
 from modify.db_data import get_data
 
 # A USDT correction is sent only when more than this many ask/bid values differ.
@@ -232,28 +237,41 @@ def compare_gold(db_doc, post_doc):
     return mismatches
 
 
-def _usdt_with_post_emoji(db_usdt, post_usdt):
-    """Copy channel emoji markers onto the database rows for rendering.
+def usdt_extrema(usdt):
+    """Return emoji marks for the lowest ask and the highest bid.
 
-    The database import does not always keep ✴️/❇️ markers, but the forwarded
-    post still has them. Copying them keeps the correction looking like the
-    channel message without modifying the stored document.
+    ``{"venue": {"before": "✴️", "after": "❇️"}}``. Ties keep the first
+    venue, matching the channel's own calculation. Values use the same
+    ask/bid orientation as the rendered rows, so legacy swapped documents
+    mark the venue the channel actually marked.
     """
-    merged = {
-        key: dict(value) if isinstance(value, dict) else value
-        for key, value in db_usdt.items()
-    }
-    for venue, entry in post_usdt.items():
-        if venue in ("median", "median_price") or not isinstance(entry, dict):
+    legacy = _usdt_is_legacy(usdt)
+
+    venues = []
+    for key, entry in usdt.items():
+        if key in ("median", "median_price") or not isinstance(entry, dict):
             continue
-        emoji = entry.get("emoji")
-        if not emoji:
-            continue
-        target = merged.get(venue)
-        if isinstance(target, dict):
-            target["emoji"] = emoji
-            target["emoji_position"] = entry.get("emoji_position")
-    return merged
+        ask, bid = _usdt_display_pair(entry, legacy)
+        venues.append((key, _number(ask), _number(bid)))
+
+    min_ask_key = None
+    min_ask_value = None
+    max_bid_key = None
+    max_bid_value = None
+    for key, ask, bid in venues:
+        if ask is not None and (min_ask_value is None or ask < min_ask_value):
+            min_ask_key = key
+            min_ask_value = ask
+        if bid is not None and (max_bid_value is None or bid > max_bid_value):
+            max_bid_key = key
+            max_bid_value = bid
+
+    marks = {}
+    if min_ask_key is not None:
+        marks.setdefault(min_ask_key, {})["before"] = "✴️"
+    if max_bid_key is not None:
+        marks.setdefault(max_bid_key, {})["after"] = "❇️"
+    return marks
 
 
 def usdt_median(usdt):
@@ -302,8 +320,11 @@ def build_correction(db_doc, post_text):
     sections = []
 
     if compare_usdt(db_usdt, post_usdt) > USDT_MISMATCH_LIMIT:
-        render_usdt = _usdt_with_post_emoji(db_usdt, post_usdt)
-        usdt_text = get_usdt_section(render_usdt, median_price=usdt_median(render_usdt))
+        usdt_text = get_usdt_section(
+            db_usdt,
+            median_price=usdt_median(db_usdt),
+            emoji_map=usdt_extrema(db_usdt),
+        )
         if usdt_text:
             sections.append(usdt_text)
 

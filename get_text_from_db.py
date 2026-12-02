@@ -272,7 +272,7 @@ def _usdt_display_pair(value, legacy):
     return ask, bid
 
 
-def _usdt_section(usdt, median_price=None):
+def _usdt_section(usdt, median_price=None, emoji_map=None):
     if not isinstance(usdt, dict) or not usdt:
         return ""
 
@@ -307,7 +307,13 @@ def _usdt_section(usdt, median_price=None):
                 continue
             prices = to_str(value)
 
-        if emoji:
+        if emoji_map is not None:
+            marks = emoji_map.get(key) or {}
+            if marks.get("before"):
+                prices = f"{marks['before']} {prices}"
+            if marks.get("after"):
+                prices = f"{prices} {marks['after']}"
+        elif emoji:
             position = position or ("before" if emoji == "✴️" else "after")
             if position == "before":
                 prices = f"{emoji} {prices}"
@@ -690,9 +696,9 @@ def get_text(the_dict):
     return "\n\n\n".join(section for section in sections if section)
 
 
-def get_usdt_section(usdt, median_price=None):
+def get_usdt_section(usdt, median_price=None, emoji_map=None):
     """Render only the USDT block (used for price-correction messages)."""
-    return _usdt_section(usdt, median_price=median_price)
+    return _usdt_section(usdt, median_price=median_price, emoji_map=emoji_map)
 
 
 def get_gold_section(gold_prices, stocks, usdt):

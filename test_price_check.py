@@ -223,10 +223,20 @@ def main():
     lines = get_usdt_section(crossed).splitlines()
     check("crossed quote is rendered as stored", "99 | 100" in lines[2])
 
-    # Emoji markers from the forwarded post are kept in the correction.
+    # Extrema use the rendered orientation, so a legacy document marks the
+    # same venue the channel marked, not the venue with the raw stored low ask.
+    legacy_marks = price_check.usdt_extrema(
+        {"a": {"ask": 98, "bid": 100}, "b": {"ask": 97, "bid": 101}}
+    )
+    check(
+        "legacy extrema use displayed prices",
+        legacy_marks == {"a": {"before": "✴️", "after": "❇️"}},
+    )
+
+    # Emoji markers are recalculated from the corrected prices.
     emoji_post = channel_post(gold_errors=False).replace(
-        "[Bitpin](https://bitpin.ir/trade/USDT_IRT?side=buy&tab=spot): 203,000 | 201,000",
-        "[Bitpin](https://bitpin.ir/trade/USDT_IRT?side=buy&tab=spot): 203,000 | 201,000 ❇️",
+        "[Wallex](https://wallex.ir/app/trade/USDTTMN?trade-type=spot&trade-history=spot): 202,000 | 200,000",
+        "[Wallex](https://wallex.ir/app/trade/USDTTMN?trade-type=spot&trade-history=spot): ✴️ 202,000 | 200,000 ❇️",
     )
     wrong_db = copy.deepcopy(DB_DOC)
     for venue, field in (
@@ -237,7 +247,20 @@ def main():
     ):
         wrong_db["currency_rates"]["usdt"][venue][field] += 7
     emoji_corr = price_check.build_correction(wrong_db, emoji_post)
-    check("channel emoji is kept", "203,000 | 201,000 ❇️" in emoji_corr)
+    check("lowest ask gets ✴️", "✴️ 201,007 | 199,007" in emoji_corr)
+    check("highest bid gets ❇️", "203,000 | 201,000 ❇️" in emoji_corr)
+    check("stale post emoji is ignored", "✴️ 202,007 | 200,007" not in emoji_corr)
+
+    # Both marks can land on the same row.
+    marks = price_check.usdt_extrema({"only": {"ask": 200, "bid": 100}})
+    check(
+        "both marks on one row",
+        marks == {"only": {"before": "✴️", "after": "❇️"}},
+    )
+    single = get_usdt_section(
+        {"only": {"ask": 200, "bid": 100}}, emoji_map=marks
+    ).splitlines()
+    check("both marks render", "✴️ 200 | 100 ❇️" in single[1])
 
     # The correction recomputes the median from all ask and bid values.
     expected_median = price_check.usdt_median(wrong_db["currency_rates"]["usdt"])
