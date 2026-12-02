@@ -107,11 +107,28 @@ def get_data(text):
             if s_stocks is not None:
                 e_stocks = idx - 1
 
-    # Posts without a trailing date line still have these sections.
-    if s_gas is not None and e_gas is None:
-        e_gas = len(lines) - 1
-    if s_crypto is not None and e_crypto is None:
-        e_crypto = len(lines) - 1
+    # Close every section at the next section header, even when an optional
+    # section (for example gold) is missing. Otherwise the section before the
+    # gap is never filled: e.g. a post with USDT and no gold section used to
+    # drop all USDT prices.
+    def _next_start(current, candidates):
+        later = [value for value in candidates if value is not None and value > current]
+        return min(later) if later else None
+
+    def _end_of(current, candidates):
+        following = _next_start(current, candidates)
+        return (following - 2) if following is not None else (len(lines) - 1)
+
+    if s_usd is not None:
+        e_usd = _end_of(s_usd, [s_usdt, s_gold, s_gas, s_crypto, s_stocks])
+    if s_usdt is not None:
+        e_usdt = _end_of(s_usdt, [s_gold, s_gas, s_crypto, s_stocks])
+    if s_gold is not None:
+        e_gold = _end_of(s_gold, [s_gas, s_crypto, s_stocks])
+    if s_gas is not None:
+        e_gas = _end_of(s_gas, [s_crypto, s_stocks])
+    if s_crypto is not None:
+        e_crypto = _end_of(s_crypto, [s_stocks])
     if s_stocks is not None and e_stocks is None:
         e_stocks = len(lines) - 1
 

@@ -1,0 +1,180 @@
+"""Regression tests for forwarded-post price corrections.
+
+Run with:  python test_price_check.py
+"""
+
+import copy
+from datetime import datetime
+
+from parsers import parse_date_and_time, tehran_tz
+from modify.db_data import get_data
+import price_check
+
+GOLD_ROWS = (
+    "اونس طلا",
+    "طلای 18 عیار",
+    "سکه جدید",
+    "سکه قدیم",
+    "نیم سکه",
+    "ربع سکه",
+    "اونس نقره",
+)
+
+DB_DOC = {
+    "currency_rates": {
+        "usdt": {
+            "median": {"price": 200000},
+            "nobitex": {"ask": 201000, "bid": 199000},
+            "wallex": {"ask": 202000, "bid": 200000},
+            "bitpin": {"ask": 203000, "bid": 201000},
+        }
+    },
+    "gold_prices": {
+        "tala.ir": {
+            "18_karat_gold": {"price": 20000000},
+            "new_coin": {"price": 200000000},
+            "old_coin": {"price": 195000000},
+            "half_coin": {"price": 100000000},
+            "quarter_coin": {"price": 55000000},
+            "ounce": {"price": 4000},
+        }
+    },
+    "stocks": {"xauusd": {"price": 4000}, "xagusd": {"price": 50}},
+}
+
+
+def channel_post(gold_errors=True, omit_half=False):
+    gold_lines = []
+    if gold_errors:
+        gold_lines = [
+            "[اونس طلا](https://www.tradingview.com/symbols/OANDA:XAUUSD/): 4,000$",
+            "[طلای 18 عیار](https://www.estjt.ir/): خطا  | خطا",
+            "[سکه جدید](https://www.estjt.ir/): خطا  | خطا",
+            "[سکه قدیم](https://www.estjt.ir/): خطا  | خطا",
+            "[نیم سکه](https://www.estjt.ir/): خطا  | خطا",
+            "[ربع سکه](https://www.estjt.ir/): خطا  | خطا",
+            "[اونس نقره](https://www.tradingview.com/symbols/OANDA:XAGUSD/): 50$",
+        ]
+    else:
+        gold_lines = [
+            "[اونس طلا](https://www.tradingview.com/symbols/OANDA:XAUUSD/): 4,000$",
+            "[طلای 18 عیار](https://www.estjt.ir/): 20.0  | 0.1",
+            "[سکه جدید](https://www.estjt.ir/): 200.0  | 0.1",
+            "[سکه قدیم](https://www.estjt.ir/): 195.0  | 0.1",
+            "[نیم سکه](https://www.estjt.ir/): 100.0  | 0.1",
+            "[ربع سکه](https://www.estjt.ir/): 55.0  | 0.1",
+            "[اونس نقره](https://www.tradingview.com/symbols/OANDA:XAGUSD/): 50$",
+        ]
+    if omit_half:
+        gold_lines = [line for line in gold_lines if "نیم سکه" not in line]
+
+    return "\n".join(
+        [
+            "USDT (تتر): 200,000",
+            "[Nobitex](https://nobitex.ir/panel/exchange/usdt-irt/): 201,000 | 199,000",
+            "[Wallex](https://wallex.ir/app/trade/USDTTMN?trade-type=spot&trade-history=spot): 202,000 | 200,000",
+            "[Bitpin](https://bitpin.ir/trade/USDT_IRT?side=buy&tab=spot): 203,000 | 201,000",
+            "",
+            "",
+            "طلا (GOLD) (بر اساس estjt.ir)",
+            "واحد: میلیون تومان | ستون دوم: میزان حباب",
+            *gold_lines,
+        ]
+    )
+
+
+def check(name, condition):
+    if not condition:
+        raise AssertionError(name)
+    print(f"PASS  {name}")
+
+
+def main():
+    # Input used to report the bug.
+    expected = tehran_tz.localize(datetime(2026, 7, 2, 12, 0))
+    check("parse 1405 4 11 12", parse_date_and_time("1405 4 11 12") == expected)
+
+    # A post with USDT but no gold section used to lose all USDT values.
+    usdt_only = get_data(
+        "USDT (تتر)\n"
+        "[Nobitex](https://nobitex.ir/): 201,000 | 199,000\n"
+    )
+    check(
+        "USDT section closes without a gold header",
+        usdt_only["currency_rates"]["usdt"]["nobitex"]["ask"] == 201000,
+    )
+
+    # The real bug: channel lists gold as "خطا", database has correct values.
+    broken = channel_post(gold_errors=True)
+    post = price_check._parse_post(broken)
+    check("gold error rows are detected", price_check.compare_gold(DB_DOC, post) == 5)
+    correction = price_check.build_correction(DB_DOC, broken)
+    check("gold correction is sent", correction.startswith("طلا (GOLD)"))
+    check("gold correction has no USDT block", "USDT (تتر)" not in correction)
+    check("gold correction has every row", all(row in correction for row in GOLD_ROWS))
+
+    # A row that the channel never listed must not trigger a correction.
+    omitted = channel_post(gold_errors=False, omit_half=True)
+    omitted_post = price_check._parse_post(omitted)
+    check("omitted gold row is ignored", price_check.compare_gold(DB_DOC, omitted_post) == 0)
+
+    # A correct post must produce no correction.
+    correct = channel_post(gold_errors=False)
+    check("correct post has no correction", price_check.build_correction(DB_DOC, correct) == "")
+
+    # USDT threshold: more than 3 wrong prices.
+    for count in (3, 4):
+        db = copy.deepcopy(DB_DOC)
+        changes = [
+            ("nobitex", "ask"),
+            ("nobitex", "bid"),
+            ("wallex", "ask"),
+            ("wallex", "bid"),
+        ][:count]
+        for venue, field in changes:
+            db["currency_rates"]["usdt"][venue][field] += 7
+        post_doc = price_check._parse_post(correct)
+        bad = price_check.compare_usdt(
+            db["currency_rates"]["usdt"], post_doc["currency_rates"]["usdt"]
+        )
+        check(f"{count} wrong USDT values counted", bad == count)
+        has_usdt = "USDT (تتر)" in price_check.build_correction(db, correct)
+        check(f"{count} wrong USDT values -> correction={count > 3}", has_usdt == (count > 3))
+
+    # Gold coins above 1000 million toman must still compare correctly.
+    big_coin = copy.deepcopy(DB_DOC)
+    big_coin["gold_prices"]["tala.ir"]["new_coin"]["price"] = 1815000000
+    big_post = channel_post(gold_errors=False).replace("200.0  |", "1815.0  |")
+    check(
+        "gold coin above 1000 million matches",
+        price_check.compare_gold(big_coin, price_check._parse_post(big_post)) == 0,
+    )
+
+    # A stored zero is "unknown" and must not be treated as a wrong price.
+    zero_coin = copy.deepcopy(DB_DOC)
+    zero_coin["gold_prices"]["tala.ir"]["new_coin"]["price"] = 0
+    zero_post = channel_post(gold_errors=False).replace("200.0  |", "خطا  |")
+    check(
+        "zero stored gold price is ignored",
+        price_check.compare_gold(zero_coin, price_check._parse_post(zero_post)) == 0,
+    )
+
+    # Legacy databases stored ask and bid in the opposite order.
+    legacy = copy.deepcopy(DB_DOC)
+    for entry in legacy["currency_rates"]["usdt"].values():
+        if isinstance(entry, dict) and "ask" in entry:
+            entry["ask"], entry["bid"] = entry["bid"], entry["ask"]
+    legacy_post = price_check._parse_post(correct)
+    check(
+        "legacy ask/bid swap is not a mismatch",
+        price_check.compare_usdt(
+            legacy["currency_rates"]["usdt"], legacy_post["currency_rates"]["usdt"]
+        )
+        == 0,
+    )
+
+    print("\nAll price-check tests passed.")
+
+
+if __name__ == "__main__":
+    main()

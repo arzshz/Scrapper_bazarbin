@@ -62,11 +62,21 @@ def _number(value):
         return None
 
 
+def _positive_number(value):
+    """Return a usable price, treating zero and negatives as missing.
+
+    Some archived records store 0 for an unknown gold price, and the channel
+    post renders those as "خطا". They must not count as a real price.
+    """
+    number = _number(value)
+    return number if number is not None and number > 0 else None
+
+
 def _has_prices(table):
     """True when a gold table contains at least one usable price."""
     if not isinstance(table, dict):
         return False
-    return any(_number(value) is not None for value in table.values())
+    return any(_positive_number(value) is not None for value in table.values())
 
 
 def _table(gold_prices):
@@ -101,6 +111,18 @@ def _parse_post(post_text):
         return {}
 
 
+def _normalized_pair(ask, bid):
+    """Return (ask, bid) with the higher value treated as the ask.
+
+    Older text imports stored the channel's first column (the ask) as "bid",
+    so those records have bid > ask. The forwarded post is parsed with the
+    fixed ask-first mapping, so only the database side needs repairing.
+    """
+    if ask is not None and bid is not None and bid > ask:
+        return bid, ask
+    return ask, bid
+
+
 def compare_usdt(db_usdt, post_usdt):
     """Count ask/bid values that differ between the database and the post."""
     if not isinstance(db_usdt, dict) or not isinstance(post_usdt, dict):
@@ -114,18 +136,19 @@ def compare_usdt(db_usdt, post_usdt):
         if not isinstance(db_entry, dict):
             continue
 
+        db_ask, db_bid = _normalized_pair(
+            _number(db_entry.get("ask")), _number(db_entry.get("bid"))
+        )
         post_ask = _number(entry.get("ask"))
         post_bid = _number(entry.get("bid"))
-        db_ask = _number(db_entry.get("ask"))
-        db_bid = _number(db_entry.get("bid"))
-        if None in (post_ask, post_bid, db_ask, db_bid):
-            continue
 
-        # Older records stored the columns in the opposite order, so compare
-        # as an unordered pair and never report a pure swap as a correction.
-        post_pair = sorted((post_ask, post_bid))
-        db_pair = sorted((db_ask, db_bid))
-        mismatches += sum(1 for a, b in zip(post_pair, db_pair) if a != b)
+        # Count each price once. A missing/error post value ("خطا") is wrong
+        # when the database has a corrected value for it.
+        for db_value, post_value in ((db_ask, post_ask), (db_bid, post_bid)):
+            if db_value is None:
+                continue
+            if post_value is None or post_value != db_value:
+                mismatches += 1
     return mismatches
 
 
@@ -133,23 +156,49 @@ def _gold_values(doc):
     table = _table(doc.get("gold_prices"))
     stocks = doc.get("stocks") if isinstance(doc.get("stocks"), dict) else {}
 
-    values = {key: _number(table.get(key)) for key in GOLD_ITEMS}
-    values["ounce"] = _number(stocks.get("xauusd")) or _number(table.get("ounce"))
+    values = {key: _positive_number(table.get(key)) for key in GOLD_ITEMS}
+    values["ounce"] = _positive_number(stocks.get("xauusd")) or _positive_number(
+        table.get("ounce")
+    )
     values["silver"] = (
-        _number(stocks.get("xagusd"))
-        or _number(table.get("silver_ounce"))
-        or _number(table.get("xagusd"))
+        _positive_number(stocks.get("xagusd"))
+        or _positive_number(table.get("silver_ounce"))
+        or _positive_number(table.get("xagusd"))
     )
     return values
 
 
 def _display_million(value):
-    """Compare gold the way it is displayed (million toman, 3 decimals)."""
+    """Compare gold the way it is displayed (million toman, 3 decimals).
+
+    Stored prices are absolute toman (for example 1,815,000,000), while the
+    channel post shows million toman (1815.0). Gold coins can be worth more
+    than 1000 million, so use a toman-scale threshold instead of assuming
+    that any value below 1000 is already in million.
+    """
     if value is None:
         return None
-    if value < 1000:  # already in million toman
+    if value < 1_000_000:  # already in million toman
         return round(value, 3)
     return int(value / 1000) / 1000
+
+
+def _gold_present(doc, key):
+    """Whether a document actually lists a gold item.
+
+    This distinguishes an item that the channel post omitted (nothing to
+    correct) from one that it listed as "خطا" (a value to correct).
+    """
+    if not isinstance(doc, dict):
+        return False
+    table = _table(doc.get("gold_prices"))
+    stocks = doc.get("stocks") if isinstance(doc.get("stocks"), dict) else {}
+
+    if key == "ounce":
+        return "xauusd" in stocks or "ounce" in table
+    if key == "silver":
+        return "xagusd" in stocks or "silver_ounce" in table or "xagusd" in table
+    return key in table
 
 
 def compare_gold(db_doc, post_doc):
@@ -157,19 +206,27 @@ def compare_gold(db_doc, post_doc):
     db_values = _gold_values(db_doc)
     post_values = _gold_values(post_doc)
 
+    def wrong(key, normalize):
+        db_price = db_values[key]
+        if db_price is None:
+            # There is no corrected value to send.
+            return False
+        if not _gold_present(post_doc, key):
+            # The channel post never listed this item.
+            return False
+        post_price = post_values[key]
+        if post_price is None:
+            # The channel post listed the item as "خطا".
+            return True
+        return normalize(db_price) != normalize(post_price)
+
     mismatches = 0
     for key in ("ounce", "silver"):
-        db_price, post_price = db_values[key], post_values[key]
-        if db_price is None or post_price is None:
-            continue
-        if int(db_price) != int(post_price):
+        if wrong(key, int):
             mismatches += 1
 
     for key in GOLD_ITEMS:
-        db_price, post_price = db_values[key], post_values[key]
-        if db_price is None or post_price is None:
-            continue
-        if _display_million(db_price) != _display_million(post_price):
+        if wrong(key, _display_million):
             mismatches += 1
 
     return mismatches
