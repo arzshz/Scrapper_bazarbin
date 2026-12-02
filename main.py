@@ -60,8 +60,13 @@ def forwarded_post_text(sent_message):
     Telegram stores Markdown links as text_link entities, so message.text only
     contains the labels. Restoring them lets the post parser recognise venues.
     """
-    text = getattr(sent_message, "text", None) or ""
-    entities = getattr(sent_message, "entities", None) or []
+    text = getattr(sent_message, "text", None)
+    entities = getattr(sent_message, "entities", None)
+    if not text:
+        # Channel posts may be photo captions instead of plain text.
+        text = getattr(sent_message, "caption", None) or ""
+        entities = getattr(sent_message, "caption_entities", None)
+    entities = entities or []
     links = [
         entity
         for entity in entities
@@ -216,13 +221,21 @@ def handle_date_input(message):
                 except Exception as e:
                     add_log(f"Price correction failed for message {msg_id}: {e}")
                 if correction:
-                    bot.send_message(
-                        chat_id,
-                        correction,
-                        parse_mode="Markdown",
-                        disable_web_page_preview=True,
-                    )
-                    add_log(f"Sent price correction for message {msg_id}")
+                    try:
+                        bot.send_message(
+                            chat_id,
+                            correction,
+                            parse_mode="Markdown",
+                            disable_web_page_preview=True,
+                        )
+                    except Exception as e:
+                        # The post itself was forwarded, so never turn a
+                        # correction failure into a user-facing error.
+                        add_log(
+                            f"Could not send price correction for message {msg_id}: {e}"
+                        )
+                    else:
+                        add_log(f"Sent price correction for message {msg_id}")
                 return
 
         if msg:
