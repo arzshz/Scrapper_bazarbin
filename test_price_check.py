@@ -159,6 +159,29 @@ def main():
         price_check.compare_gold(zero_coin, price_check._parse_post(zero_post)) == 0,
     )
 
+    # Column order must never count as a correction, on either side.
+    check(
+        "post bid>ask is not a mismatch",
+        price_check.compare_usdt(
+            {"v": {"ask": 100, "bid": 200}}, {"v": {"ask": 100, "bid": 200}}
+        )
+        == 0,
+    )
+    check(
+        "ask/bid order is ignored",
+        price_check.compare_usdt(
+            {"v": {"ask": 200, "bid": 100}}, {"v": {"ask": 100, "bid": 200}}
+        )
+        == 0,
+    )
+    check(
+        "one wrong USDT value counted",
+        price_check.compare_usdt(
+            {"v": {"ask": 100, "bid": 200}}, {"v": {"ask": 100, "bid": 300}}
+        )
+        == 1,
+    )
+
     # Legacy databases stored ask and bid in the opposite order.
     legacy = copy.deepcopy(DB_DOC)
     for entry in legacy["currency_rates"]["usdt"].values():

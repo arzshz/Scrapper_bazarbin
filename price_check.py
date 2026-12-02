@@ -111,20 +111,14 @@ def _parse_post(post_text):
         return {}
 
 
-def _normalized_pair(ask, bid):
-    """Return (ask, bid) with the higher value treated as the ask.
-
-    Older text imports stored the channel's first column (the ask) as "bid",
-    so those records have bid > ask. The forwarded post is parsed with the
-    fixed ask-first mapping, so only the database side needs repairing.
-    """
-    if ask is not None and bid is not None and bid > ask:
-        return bid, ask
-    return ask, bid
-
-
 def compare_usdt(db_usdt, post_usdt):
-    """Count ask/bid values that differ between the database and the post."""
+    """Count ask/bid values that differ between the database and the post.
+
+    The channel normally lists ask then bid, but some venues occasionally
+    publish the pair in the opposite order, and older text imports stored the
+    channel columns swapped. Compare the sorted pair so column order never
+    counts as a correction, while still counting each wrong price once.
+    """
     if not isinstance(db_usdt, dict) or not isinstance(post_usdt, dict):
         return 0
 
@@ -136,19 +130,24 @@ def compare_usdt(db_usdt, post_usdt):
         if not isinstance(db_entry, dict):
             continue
 
-        db_ask, db_bid = _normalized_pair(
-            _number(db_entry.get("ask")), _number(db_entry.get("bid"))
+        db_values = sorted(
+            value
+            for value in (_number(db_entry.get("ask")), _number(db_entry.get("bid")))
+            if value is not None
         )
-        post_ask = _number(entry.get("ask"))
-        post_bid = _number(entry.get("bid"))
+        if not db_values:
+            continue
+        post_values = sorted(
+            value
+            for value in (_number(entry.get("ask")), _number(entry.get("bid")))
+            if value is not None
+        )
 
-        # Count each price once. A missing/error post value ("خطا") is wrong
-        # when the database has a corrected value for it.
-        for db_value, post_value in ((db_ask, post_ask), (db_bid, post_bid)):
-            if db_value is None:
-                continue
-            if post_value is None or post_value != db_value:
-                mismatches += 1
+        # A venue has at most two prices (ask and bid). A missing/error post
+        # value ("خطا") is wrong when the database has a corrected value.
+        differing = sum(a != b for a, b in zip(db_values, post_values))
+        differing += abs(len(db_values) - len(post_values))
+        mismatches += min(differing, 2)
     return mismatches
 
 
