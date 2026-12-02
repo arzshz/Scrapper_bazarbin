@@ -272,14 +272,15 @@ def _usdt_display_pair(value, legacy):
     return ask, bid
 
 
-def _usdt_section(usdt):
+def _usdt_section(usdt, median_price=None):
     if not isinstance(usdt, dict) or not usdt:
         return ""
 
-    median = usdt.get("median")
-    if median is None:
-        median = usdt.get("median_price")
-    median_price = _extract_price(median)
+    if median_price is None:
+        median = usdt.get("median")
+        if median is None:
+            median = usdt.get("median_price")
+        median_price = _extract_price(median)
     if _is_missing(median_price):
         lines = ["USDT (تتر)"]
     else:
@@ -689,9 +690,9 @@ def get_text(the_dict):
     return "\n\n\n".join(section for section in sections if section)
 
 
-def get_usdt_section(usdt):
+def get_usdt_section(usdt, median_price=None):
     """Render only the USDT block (used for price-correction messages)."""
-    return _usdt_section(usdt)
+    return _usdt_section(usdt, median_price=median_price)
 
 
 def get_gold_section(gold_prices, stocks, usdt):

@@ -239,6 +239,18 @@ def main():
     emoji_corr = price_check.build_correction(wrong_db, emoji_post)
     check("channel emoji is kept", "203,000 | 201,000 ❇️" in emoji_corr)
 
+    # The correction recomputes the median from all ask and bid values.
+    expected_median = price_check.usdt_median(wrong_db["currency_rates"]["usdt"])
+    check(
+        "correction median is calculated",
+        f"USDT (تتر): {expected_median:,}" in emoji_corr,
+    )
+    check("stored median is ignored", "USDT (تتر): 200,000" not in emoji_corr)
+    check(
+        "median rounds half up",
+        price_check.usdt_median({"v": {"ask": 100, "bid": 101}}) == 101,
+    )
+
     # Legacy databases stored ask and bid in the opposite order.
     legacy = copy.deepcopy(DB_DOC)
     for entry in legacy["currency_rates"]["usdt"].values():

@@ -6,6 +6,7 @@ then still shows the old numbers, so the bot sends a follow-up message that
 contains only the corrected USDT and/or gold block.
 """
 
+import statistics
 import threading
 
 from get_text_from_db import get_gold_section, get_usdt_section
@@ -255,6 +256,25 @@ def _usdt_with_post_emoji(db_usdt, post_usdt):
     return merged
 
 
+def usdt_median(usdt):
+    """Median of every numeric ask and bid price in the USDT section.
+
+    Prices are positive, so round half up to an integer, matching the way the
+    channel prints its median line.
+    """
+    values = []
+    for key, entry in usdt.items():
+        if key in ("median", "median_price") or not isinstance(entry, dict):
+            continue
+        for field in ("ask", "bid"):
+            value = _number(entry.get(field))
+            if value is not None:
+                values.append(value)
+    if not values:
+        return None
+    return int(statistics.median(values) + 0.5)
+
+
 def build_correction(db_doc, post_text):
     """Return the corrected USDT/gold blocks for a forwarded post, if any.
 
@@ -282,7 +302,10 @@ def build_correction(db_doc, post_text):
     sections = []
 
     if compare_usdt(db_usdt, post_usdt) > USDT_MISMATCH_LIMIT:
-        usdt_text = get_usdt_section(_usdt_with_post_emoji(db_usdt, post_usdt))
+        render_usdt = _usdt_with_post_emoji(db_usdt, post_usdt)
+        usdt_text = get_usdt_section(
+            render_usdt, median_price=usdt_median(render_usdt)
+        )
         if usdt_text:
             sections.append(usdt_text)
 
